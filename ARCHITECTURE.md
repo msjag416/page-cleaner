@@ -16,13 +16,13 @@ The app is in Development mode and should stay that way. In Development mode onl
 
 ## What happens when you use it
 
-**Sign in.** The button sends the tab to Facebook's sign-in page (not a pop-up window, since pop-ups can open out of sight). You pick which Pages to allow and approve the three permissions. Facebook sends the tab back to the tool and gives it a short-term key (an "access token") that lasts about an hour or two. When Facebook also hands over a long-lived key, the tool uses that one, so a run of several hours doesn't stop halfway. The tool takes the key out of the address bar right away. It stays in the open tab only and is gone when you close it.
+**Sign in.** The button sends the tab to Facebook's sign-in page (not a pop-up window, since pop-ups can open behind other windows). You pick which Pages to allow and approve the three permissions. Facebook sends the tab back to the tool and gives it a short-term key (an "access token") that lasts about an hour or two. When Facebook also gives it a long-lived key, the tool uses that one, so a run of several hours doesn't stop halfway. The tool takes the key out of the address bar right away. It stays in the open tab only and is gone when you close it.
 
 **Pick your Page.** The tool asks Facebook for the list of Pages you manage, along with a separate key for each Page. You choose one from the drop-down.
 
 **Scan.** The tool asks Facebook for five lists on that Page: scheduled posts, reels, videos, uploaded photos and posts. Facebook sends results 100 at a time, so the tool keeps asking for the next batch until the list ends. Each group shows its count. If Facebook refuses one list, that group says "couldn't check" and the other groups still work.
 
-**Choose and confirm.** You tick the groups you want gone and type the Page name exactly as it appears. There's also a date box. Anything posted on or after that date is kept. The tool always keeps the Page's current profile picture and cover photo, and the two posts that put them up, because deleting those would blank the top of the Page. The red Delete button stays grey until both are done. This is there so no one deletes the wrong Page by accident.
+**Choose and confirm.** You tick the groups you want gone and type the Page name exactly as it appears. There's also a date box. Anything posted on or after that date is kept. The tool always keeps the Page's current profile picture and cover photo, and the two posts that put them up, because deleting those would leave the top of the Page empty. The red Delete button stays grey until you've ticked a group and typed the Page name. This is there so no one deletes the wrong Page by accident.
 
 **Delete.** The tool makes one list from the groups you ticked and removes any item that appears twice (a reel is also a video, for example). It deletes in this order: scheduled posts, reels, videos, photos, then posts. It waits 3 seconds between each delete. It works out to about 1,200 items an hour. A Page with 3,000 items will take around two and a half hours.
 
@@ -35,6 +35,8 @@ The Pause button stops it after the current item, and pressing Resume starts it 
 ## Limits to know about
 
 The tab has to stay open the whole time. If the computer sleeps or the tab closes, the tool stops, and you'll need to sign in and scan again to finish what's left.
+
+Facebook only lets an app delete photos that the same app uploaded. Photos you uploaded yourself through Facebook can't be removed by this tool. After the first refusal the tool skips the rest of the photos and goes on with everything else. Deleting a post that holds a photo can remove the photo as well, so scan again after a run and delete any photos that are left in Facebook itself.
 
 Deleting through Facebook is permanent. Download your Page information from Facebook first if you want to keep copies of anything.
 

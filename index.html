@@ -355,7 +355,14 @@ async function run() {
         await sleep(RATE_LIMIT_WAIT_MS);
         continue;                               // retry the same item
       }
-      if (code === 100 && (sub === 33 || /does not exist|Unsupported delete/i.test(e.message || ''))) {
+      if (code === 200 && /photos created by the same app/i.test(e.message || '')) {
+        // Facebook only lets an app delete photos it uploaded itself. Drop the rest of the photos from this run.
+        const before = queue.length;
+        queue = queue.filter((q, i) => i === 0 || q.label !== 'Photos');
+        stats.total -= before - queue.length;
+        log("Facebook won't let this tool delete photos it didn't upload, so photos are skipped. Delete those in Facebook itself. Removing a photo's post can remove the photo too.", 'err');
+        stats.failed++;
+      } else if (code === 100 && (sub === 33 || /does not exist|Unsupported delete/i.test(e.message || ''))) {
         stats.gone++; log('Already gone: ' + item.id);
       } else {
         stats.failed++; log('Failed ' + item.id + ': ' + (e.message || 'unknown error'), 'err');
