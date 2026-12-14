@@ -84,7 +84,7 @@
     <p id="runStatus"></p>
     <div class="row">
       <button class="secondary" id="pauseBtn">Pause</button>
-      <button class="secondary hidden" id="reloginBtn">Sign in again and continue</button>
+      <button class="secondary hidden" id="reloginBtn">Sign in again</button>
       <button class="secondary hidden" id="rescanBtn">Scan again</button>
     </div>
     <div id="log"></div>
@@ -147,6 +147,11 @@ function api(path, method, params) {
 window.fbAsyncInit = function () {
   FB.init({ appId: APP_ID, cookie: false, xfbml: false, version: API_VERSION });
   $('loginBtn').disabled = false;
+  // Coming back from Facebook's sign-in page: the key is in the address after "#"
+  const h = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, '', location.pathname);   // take the key out of the address bar
+  if (h.get('access_token')) afterLogin(h.get('access_token'));
+  else if (h.get('error') || new URLSearchParams(location.search).get('error')) $('loginMsg').textContent = 'Sign-in was cancelled.';
 };
 (function () {
   const s = document.createElement('script');
@@ -156,17 +161,20 @@ window.fbAsyncInit = function () {
   document.head.appendChild(s);
 })();
 
+// Sign in by sending this tab to Facebook's sign-in page (no pop-up window).
+// Facebook sends the tab back here with the key in the address.
 function login() {
-  return new Promise(resolve => FB.login(resolve, { config_id: CONFIG_ID }));
+  const back = location.origin + location.pathname;
+  location.href = 'https://www.facebook.com/' + API_VERSION + '/dialog/oauth?client_id=' + APP_ID +
+    '&config_id=' + CONFIG_ID + '&response_type=token&redirect_uri=' + encodeURIComponent(back);
 }
 
 // Step 1
-$('loginBtn').onclick = async () => {
-  $('loginMsg').textContent = '';
-  const res = await login();
-  if (!res.authResponse) { $('loginMsg').textContent = 'Sign-in was cancelled.'; return; }
+$('loginBtn').onclick = () => { $('loginMsg').textContent = ''; login(); };
+
+async function afterLogin(userToken) {
   try {
-    pages = await getAll('/me/accounts', { fields: 'id,name,access_token', limit: 100 }, null);
+    pages = await getAll('/me/accounts', { fields: 'id,name,access_token', limit: 100, access_token: userToken }, null);
   } catch (e) { $('loginMsg').textContent = 'Couldn\'t load your Pages: ' + e.message; return; }
   if (!pages.length) {
     $('loginMsg').textContent = 'No Pages found. When Facebook asks, make sure you tick your Page and allow all the permissions.';
@@ -176,7 +184,9 @@ $('loginBtn').onclick = async () => {
   sel.innerHTML = '';
   pages.forEach((p, i) => { const o = document.createElement('option'); o.value = i; o.textContent = p.name; sel.appendChild(o); });
   $('stepPage').classList.remove('hidden');
-};
+  $('loginBtn').textContent = 'Signed in';
+  $('loginBtn').disabled = true;
+}
 
 // Get every page of results from an edge, following "next" links.
 async function getAll(path, params, onProgress) {
@@ -298,8 +308,8 @@ async function run() {
     } catch (e) {
       const code = e.code, sub = e.error_subcode;
       if (code === 190) {                       // sign-in ran out
-        log('Facebook sign-in ran out. Click "Sign in again and continue".', 'err');
-        $('runStatus').textContent = 'Stopped: you need to sign in again.';
+        log('Facebook sign-in ran out. Click "Sign in again", then pick your Page and scan again to finish.', 'err');
+        $('runStatus').textContent = "Stopped: sign in again, then scan again to finish what's left.";
         $('reloginBtn').classList.remove('hidden');
         running = false; return;
       }
@@ -332,19 +342,9 @@ $('pauseBtn').onclick = () => {
   else if (queue.length) { log('Resuming.'); run(); }
 };
 
-$('reloginBtn').onclick = async () => {
-  const res = await login();
-  if (!res.authResponse) return;
-  try {
-    const fresh = await getAll('/me/accounts', { fields: 'id,name,access_token', limit: 100 }, null);
-    const match = fresh.find(p => p.id === page.id);
-    if (!match) { log("The Page wasn't in the list after signing in again.", 'err'); return; }
-    page.access_token = match.access_token;
-    $('reloginBtn').classList.add('hidden');
-    log('Signed in again. Continuing.');
-    run();
-  } catch (e) { log('Couldn\'t sign in again: ' + e.message, 'err'); }
-};
+// Signing in again reloads this tab, so after it comes back you scan again
+// and the tool finds only what's still on the Page.
+$('reloginBtn').onclick = () => login();
 
 $('rescanBtn').onclick = () => { $('stepChoose').scrollIntoView({ behavior: 'smooth' }); scan(); };
 </script>

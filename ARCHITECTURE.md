@@ -16,7 +16,7 @@ The app is in Development mode and should stay that way. In Development mode onl
 
 ## What happens when you use it
 
-**Sign in.** The page opens Facebook's sign-in box. You pick which Pages to allow and approve the three permissions. Facebook gives the page a short-term key (an "access token") that lasts about an hour or two. The key stays in the open tab only and is gone when you close it.
+**Sign in.** The button sends the tab to Facebook's sign-in page (not a pop-up window, since pop-ups can open out of sight). You pick which Pages to allow and approve the three permissions. Facebook sends the tab back to the tool and gives it a short-term key (an "access token") that lasts about an hour or two. The tool takes the key out of the address bar right away. It stays in the open tab only and is gone when you close it.
 
 **Pick your Page.** The tool asks Facebook for the list of Pages you manage, along with a separate key for each Page. You choose one from the drop-down.
 
@@ -28,7 +28,7 @@ The app is in Development mode and should stay that way. In Development mode onl
 
 ## How it handles problems
 
-If Facebook says to slow down (error codes 4, 17, 32, 613 or 80001), the tool waits 15 minutes and tries the same item again. If an item is already gone, for instance a photo that was removed when its post was deleted, it counts it under "Already gone" and goes to the next one. If the sign-in key runs out partway through (error code 190), the tool stops and shows a "Sign in again and continue" button. Once you sign in, it continues from the same item. Any other error is counted under "Failed" with Facebook's message in the log, and the tool goes on to the next item.
+If Facebook says to slow down (error codes 4, 17, 32, 613 or 80001), the tool waits 15 minutes and tries the same item again. If an item is already gone, for instance a photo that was removed when its post was deleted, it counts it under "Already gone" and goes to the next one. If the sign-in key runs out partway through (error code 190), the tool stops and shows a "Sign in again" button. After you sign in, pick the Page and scan again. The new scan only finds what's still on the Page. Any other error is counted under "Failed" with Facebook's message in the log, and the tool goes on to the next item.
 
 The Pause button stops it after the current item, and pressing Resume starts it again. While it's running, the page asks the browser to keep the screen awake, and it warns you if you try to close the tab.
 
