@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Page Cleaner</title>
+<style>
+  :root { --ink:#1d2430; --muted:#5b6575; --line:#dde2ea; --bg:#f6f7f9; --card:#fff; --blue:#1f5fd1; --red:#c22b2b; --green:#1d7a46; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:720px; margin:0 auto; padding:32px 20px 60px; }
+  h1 { font-size:28px; margin:0 0 4px; }
+  .lead { color:var(--muted); margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
+  .card h2 { font-size:18px; margin:0 0 12px; }
+  .hidden { display:none !important; }
+  button { font:inherit; border:0; border-radius:8px; padding:10px 18px; cursor:pointer; background:var(--blue); color:#fff; }
+  button.secondary { background:#e8ecf3; color:var(--ink); }
+  button.danger { background:var(--red); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  select, input[type=text] { font:inherit; padding:9px 10px; border:1px solid var(--line); border-radius:8px; width:100%; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .types label { display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border:1px solid var(--line); border-radius:8px; margin-bottom:8px; cursor:pointer; }
+  .types label span.count { font-weight:600; }
+  .types label.none { color:var(--muted); cursor:default; }
+  .bar { height:12px; background:#e8ecf3; border-radius:6px; overflow:hidden; margin:12px 0; }
+  .bar div { height:100%; width:0; background:var(--green); transition:width .3s; }
+  .stats { display:flex; gap:18px; flex-wrap:wrap; color:var(--muted); font-size:14px; }
+  .stats b { color:var(--ink); }
+  #log { font:13px/1.45 ui-monospace,Menlo,Consolas,monospace; background:#11161f; color:#cfd6e2; border-radius:8px; padding:12px; height:220px; overflow:auto; white-space:pre-wrap; margin-top:12px; }
+  .warn { background:#fff5e5; border:1px solid #f0d199; border-radius:8px; padding:12px; font-size:14px; margin:12px 0; }
+  .err { color:var(--red); }
+  .ok { color:var(--green); }
+  footer { text-align:center; color:var(--muted); font-size:13px; margin-top:30px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Page Cleaner</h1>
+  <p class="lead">Remove content from a Facebook Page you manage. Everything runs in this browser tab. The tool doesn't save your information, and the only place it sends anything is Facebook.</p>
+
+  <!-- Step 1: sign in -->
+  <section class="card" id="stepLogin">
+    <h2>1. Sign in</h2>
+    <p>Sign in with the Facebook account that manages the Page.</p>
+    <button id="loginBtn" disabled>Sign in with Facebook</button>
+    <p id="loginMsg" class="err"></p>
+  </section>
+
+  <!-- Step 2: pick a Page -->
+  <section class="card hidden" id="stepPage">
+    <h2>2. Pick your Page</h2>
+    <div class="row">
+      <select id="pageSelect"></select>
+      <button id="scanBtn">Scan this Page</button>
+    </div>
+    <p id="pageMsg" class="err"></p>
+  </section>
+
+  <!-- Step 3: results and choices -->
+  <section class="card hidden" id="stepChoose">
+    <h2>3. Choose what to remove</h2>
+    <p id="scanStatus"></p>
+    <div class="types" id="typeList"></div>
+    <div class="warn">Deleting can't be undone. Facebook doesn't keep a copy you can get back. If you want your photos and posts saved, download your Page information from Facebook first.</div>
+    <label for="confirmName">Type the Page name exactly as shown to confirm: <b id="confirmTarget"></b></label>
+    <input type="text" id="confirmName" autocomplete="off">
+    <p></p>
+    <button class="danger" id="deleteBtn" disabled>Delete selected items</button>
+  </section>
+
+  <!-- Step 4: progress -->
+  <section class="card hidden" id="stepRun">
+    <h2>4. Deleting</h2>
+    <p><b>Keep this tab open.</b> It deletes one item every few seconds so Facebook doesn't block it. If you close the tab, it stops. You can come back later and scan again to finish.</p>
+    <div class="bar"><div id="barFill"></div></div>
+    <div class="stats">
+      <span>Done: <b id="sDone">0</b> of <b id="sTotal">0</b></span>
+      <span>Deleted: <b id="sDeleted">0</b></span>
+      <span>Already gone: <b id="sGone">0</b></span>
+      <span>Failed: <b id="sFailed">0</b></span>
+    </div>
+    <p id="runStatus"></p>
+    <div class="row">
+      <button class="secondary" id="pauseBtn">Pause</button>
+      <button class="secondary hidden" id="reloginBtn">Sign in again and continue</button>
+      <button class="secondary hidden" id="rescanBtn">Scan again</button>
+    </div>
+    <div id="log"></div>
+  </section>
+
+  <footer>&copy; <span id="year"></span> ProRN Inc.</footer>
+</main>
+
+<script>
+// ===== Settings =====
+const APP_ID = '1401476141891950';      // Meta app "Page Cleaner"
+const CONFIG_ID = '2037238570607011';   // Facebook Login for Business configuration "Page Cleaner login"
+                                        // (asks for pages_show_list, pages_read_engagement, pages_manage_posts)
+const API_VERSION = 'v27.0';
+const DELAY_MS = 3000;                  // wait between deletes
+const RATE_LIMIT_WAIT_MS = 15 * 60 * 1000; // wait if Facebook says slow down
+
+// What we scan. Order here is also the delete order.
+const TYPES = [
+  { key: 'scheduled', label: 'Scheduled posts', edge: 'scheduled_posts' },
+  { key: 'reels',     label: 'Reels',           edge: 'video_reels' },
+  { key: 'videos',    label: 'Videos',          edge: 'videos' },
+  { key: 'photos',    label: 'Photos',          edge: 'photos', extra: { type: 'uploaded' } },
+  { key: 'posts',     label: 'Posts',           edge: 'posts' },
+];
+
+// ===== State =====
+let pages = [];        // [{id, name, access_token}]
+let page = null;       // the chosen Page
+let found = {};        // key -> array of ids
+let queue = [];        // ids waiting to be deleted
+let paused = false;
+let running = false;
+let wakeLock = null;
+const stats = { done: 0, deleted: 0, gone: 0, failed: 0, total: 0 };
+
+const $ = id => document.getElementById(id);
+document.getElementById('year').textContent = new Date().getFullYear();
+
+function log(text, cls) {
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = new Date().toLocaleTimeString() + '  ' + text;
+  $('log').appendChild(line);
+  $('log').scrollTop = $('log').scrollHeight;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Wrap FB.api in a promise. Rejects with the Facebook error object.
+function api(path, method, params) {
+  return new Promise((resolve, reject) => {
+    FB.api(path, method, params || {}, res => {
+      if (!res || res.error) reject(res ? res.error : { message: 'No response from Facebook' });
+      else resolve(res);
+    });
+  });
+}
+
+// ===== Facebook SDK =====
+window.fbAsyncInit = function () {
+  FB.init({ appId: APP_ID, cookie: false, xfbml: false, version: API_VERSION });
+  $('loginBtn').disabled = false;
+};
+(function () {
+  const s = document.createElement('script');
+  s.src = 'https://connect.facebook.net/en_US/sdk.js';
+  s.async = true; s.defer = true; s.crossOrigin = 'anonymous';
+  s.onerror = () => { $('loginMsg').textContent = "Facebook sign-in couldn't load. Turn off any ad blocker for this page and reload."; };
+  document.head.appendChild(s);
+})();
+
+function login() {
+  return new Promise(resolve => FB.login(resolve, { config_id: CONFIG_ID }));
+}
+
+// Step 1
+$('loginBtn').onclick = async () => {
+  $('loginMsg').textContent = '';
+  const res = await login();
+  if (!res.authResponse) { $('loginMsg').textContent = 'Sign-in was cancelled.'; return; }
+  try {
+    pages = await getAll('/me/accounts', { fields: 'id,name,access_token', limit: 100 }, null);
+  } catch (e) { $('loginMsg').textContent = 'Couldn\'t load your Pages: ' + e.message; return; }
+  if (!pages.length) {
+    $('loginMsg').textContent = 'No Pages found. When Facebook asks, make sure you tick your Page and allow all the permissions.';
+    return;
+  }
+  const sel = $('pageSelect');
+  sel.innerHTML = '';
+  pages.forEach((p, i) => { const o = document.createElement('option'); o.value = i; o.textContent = p.name; sel.appendChild(o); });
+  $('stepPage').classList.remove('hidden');
+};
+
+// Get every page of results from an edge, following "next" links.
+async function getAll(path, params, onProgress) {
+  let out = [];
+  let res = await api(path, 'GET', params);
+  while (true) {
+    out = out.concat(res.data || []);
+    if (onProgress) onProgress(out.length);
+    const next = res.paging && res.paging.next;
+    if (!next || !(res.data || []).length) break;
+    res = await new Promise((resolve, reject) => {
+      // "next" is a full URL with the token already in it
+      fetch(next).then(r => r.json()).then(j => j.error ? reject(j.error) : resolve(j)).catch(reject);
+    });
+  }
+  return out;
+}
+
+// Step 2: scan
+async function scan() {
+  page = pages[$('pageSelect').value];
+  $('pageMsg').textContent = '';
+  $('scanBtn').disabled = true;
+  $('stepChoose').classList.remove('hidden');
+  $('typeList').innerHTML = '';
+  $('confirmTarget').textContent = page.name;
+  $('confirmName').value = '';
+  found = {};
+  for (const t of TYPES) {
+    const lab = document.createElement('label');
+    lab.innerHTML = '<span></span><span class="count">scanning…</span>';
+    lab.firstChild.textContent = t.label;
+    $('typeList').appendChild(lab);
+    const countEl = lab.lastChild;
+    $('scanStatus').textContent = 'Scanning ' + t.label.toLowerCase() + '…';
+    try {
+      const params = Object.assign({ fields: 'id', limit: 100, access_token: page.access_token }, t.extra || {});
+      const items = await getAll('/' + page.id + '/' + t.edge, params, n => { countEl.textContent = n + ' so far'; });
+      found[t.key] = items.map(x => x.id);
+    } catch (e) {
+      found[t.key] = [];
+      countEl.textContent = "couldn't check";
+      countEl.title = e.message;
+      log(t.label + ': ' + e.message, 'err');
+      continue;
+    }
+    const n = found[t.key].length;
+    if (n) {
+      lab.innerHTML = '';
+      const left = document.createElement('span');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.value = t.key; cb.className = 'typeBox';
+      cb.onchange = updateDeleteBtn;
+      left.appendChild(cb);
+      left.appendChild(document.createTextNode(' ' + t.label));
+      const c = document.createElement('span'); c.className = 'count'; c.textContent = n;
+      lab.appendChild(left); lab.appendChild(c);
+    } else {
+      lab.classList.add('none');
+      countEl.textContent = '0';
+    }
+  }
+  $('scanStatus').textContent = "Scan finished. Some items are counted in more than one group (a photo is also a post). The tool skips anything that's already been removed.";
+  $('scanBtn').disabled = false;
+  updateDeleteBtn();
+}
+$('scanBtn').onclick = scan;
+
+function updateDeleteBtn() {
+  const any = [...document.querySelectorAll('.typeBox')].some(b => b.checked);
+  const nameOk = page && $('confirmName').value.trim() === page.name.trim();
+  $('deleteBtn').disabled = !(any && nameOk) || running;
+}
+$('confirmName').oninput = updateDeleteBtn;
+
+// Step 3: delete
+$('deleteBtn').onclick = () => {
+  const chosen = [...document.querySelectorAll('.typeBox')].filter(b => b.checked).map(b => b.value);
+  const seen = new Set();
+  queue = [];
+  for (const t of TYPES) {
+    if (!chosen.includes(t.key)) continue;
+    for (const id of found[t.key]) if (!seen.has(id)) { seen.add(id); queue.push({ id, label: t.label }); }
+  }
+  Object.assign(stats, { done: 0, deleted: 0, gone: 0, failed: 0, total: queue.length });
+  $('stepRun').classList.remove('hidden');
+  $('rescanBtn').classList.add('hidden');
+  $('pauseBtn').classList.remove('hidden');
+  $('deleteBtn').disabled = true;
+  $('stepRun').scrollIntoView({ behavior: 'smooth' });
+  log('Starting. ' + queue.length + ' items to remove from "' + page.name + '".');
+  run();
+};
+
+function showStats() {
+  $('sDone').textContent = stats.done; $('sTotal').textContent = stats.total;
+  $('sDeleted').textContent = stats.deleted; $('sGone').textContent = stats.gone; $('sFailed').textContent = stats.failed;
+  $('barFill').style.width = stats.total ? (stats.done / stats.total * 100) + '%' : '0';
+}
+
+async function keepAwake() {
+  try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { /* not supported, fine */ }
+}
+document.addEventListener('visibilitychange', () => { if (running && document.visibilityState === 'visible') keepAwake(); });
+
+window.addEventListener('beforeunload', e => { if (running) { e.preventDefault(); e.returnValue = ''; } });
+
+async function run() {
+  running = true; paused = false;
+  $('pauseBtn').textContent = 'Pause';
+  keepAwake();
+  while (queue.length) {
+    if (paused) { $('runStatus').textContent = 'Paused.'; running = false; updateDeleteBtn(); return; }
+    const item = queue[0];
+    $('runStatus').textContent = 'Removing ' + item.label.toLowerCase() + ' ' + item.id + '…';
+    try {
+      await api('/' + item.id, 'DELETE', { access_token: page.access_token });
+      stats.deleted++; log('Deleted ' + item.label.toLowerCase() + ' ' + item.id, 'ok');
+    } catch (e) {
+      const code = e.code, sub = e.error_subcode;
+      if (code === 190) {                       // sign-in ran out
+        log('Facebook sign-in ran out. Click "Sign in again and continue".', 'err');
+        $('runStatus').textContent = 'Stopped: you need to sign in again.';
+        $('reloginBtn').classList.remove('hidden');
+        running = false; return;
+      }
+      if ([4, 17, 32, 613, 80001].includes(code)) { // Facebook says slow down
+        log('Facebook asked us to slow down. Waiting 15 minutes, then continuing.', 'err');
+        $('runStatus').textContent = 'Waiting 15 minutes because Facebook asked us to slow down…';
+        await sleep(RATE_LIMIT_WAIT_MS);
+        continue;                               // retry the same item
+      }
+      if (code === 100 && (sub === 33 || /does not exist|Unsupported delete/i.test(e.message || ''))) {
+        stats.gone++; log('Already gone: ' + item.id);
+      } else {
+        stats.failed++; log('Failed ' + item.id + ': ' + (e.message || 'unknown error'), 'err');
+      }
+    }
+    queue.shift(); stats.done++; showStats();
+    await sleep(DELAY_MS);
+  }
+  running = false;
+  if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+  $('pauseBtn').classList.add('hidden');
+  $('runStatus').textContent = 'Finished. Click "Scan again" to check for anything left over.';
+  $('rescanBtn').classList.remove('hidden');
+  log('Finished.', 'ok');
+  updateDeleteBtn();
+}
+
+$('pauseBtn').onclick = () => {
+  if (running) { paused = true; $('pauseBtn').textContent = 'Resume'; }
+  else if (queue.length) { log('Resuming.'); run(); }
+};
+
+$('reloginBtn').onclick = async () => {
+  const res = await login();
+  if (!res.authResponse) return;
+  try {
+    const fresh = await getAll('/me/accounts', { fields: 'id,name,access_token', limit: 100 }, null);
+    const match = fresh.find(p => p.id === page.id);
+    if (!match) { log("The Page wasn't in the list after signing in again.", 'err'); return; }
+    page.access_token = match.access_token;
+    $('reloginBtn').classList.add('hidden');
+    log('Signed in again. Continuing.');
+    run();
+  } catch (e) { log('Couldn\'t sign in again: ' + e.message, 'err'); }
+};
+
+$('rescanBtn').onclick = () => { $('stepChoose').scrollIntoView({ behavior: 'smooth' }); scan(); };
+</script>
+</body>
+</html>
