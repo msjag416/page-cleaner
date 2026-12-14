@@ -64,6 +64,9 @@
     <p id="scanStatus"></p>
     <div class="types" id="typeList"></div>
     <div class="warn">Deleting can't be undone. Facebook doesn't keep a copy you can get back. If you want your photos and posts saved, download your Page information from Facebook first.</div>
+    <label for="keepSince">Keep anything posted on or after this date (leave empty to remove everything you ticked). Your current profile picture and cover photo are always kept.</label>
+    <input type="date" id="keepSince">
+    <p></p>
     <label for="confirmName">Type the Page name exactly as shown to confirm: <b id="confirmTarget"></b></label>
     <input type="text" id="confirmName" autocomplete="off">
     <p></p>
@@ -150,7 +153,8 @@ window.fbAsyncInit = function () {
   // Coming back from Facebook's sign-in page: the key is in the address after "#"
   const h = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, '', location.pathname);   // take the key out of the address bar
-  if (h.get('access_token')) afterLogin(h.get('access_token'));
+  const key = h.get('long_lived_token') || h.get('access_token');   // long-lived key lasts through long runs
+  if (key) afterLogin(key);
   else if (h.get('error') || new URLSearchParams(location.search).get('error')) $('loginMsg').textContent = 'Sign-in was cancelled.';
 };
 (function () {
@@ -238,9 +242,9 @@ async function scan() {
     const countEl = lab.lastChild;
     $('scanStatus').textContent = 'Scanning ' + t.label.toLowerCase() + '…';
     try {
-      const params = Object.assign({ fields: 'id', limit: 100, access_token: page.access_token }, t.extra || {});
+      const params = Object.assign({ fields: 'id,created_time', limit: 100, access_token: page.access_token }, t.extra || {});
       const items = await getAll('/' + page.id + '/' + t.edge, params, n => { countEl.textContent = n + ' so far'; });
-      found[t.key] = items.map(x => x.id);
+      found[t.key] = items.map(x => ({ id: x.id, t: x.created_time || '' }));
     } catch (e) {
       found[t.key] = [];
       countEl.textContent = "couldn't check";
@@ -278,13 +282,30 @@ function updateDeleteBtn() {
 $('confirmName').oninput = updateDeleteBtn;
 
 // Step 3: delete
-$('deleteBtn').onclick = () => {
+$('deleteBtn').onclick = async () => {
+  $('deleteBtn').disabled = true;
+  // Always keep the current profile picture and cover photo, and the posts that put them up
+  const keepIds = new Set();
+  try {
+    const info = await api('/' + page.id, 'GET', { fields: 'cover', access_token: page.access_token });
+    if (info.cover) { keepIds.add(info.cover.id); if (info.cover.cover_id) keepIds.add(info.cover.cover_id); }
+    const albums = await api('/' + page.id + '/albums', 'GET', { fields: 'type,cover_photo', limit: 100, access_token: page.access_token });
+    (albums.data || []).forEach(a => { if ((a.type === 'profile' || a.type === 'cover') && a.cover_photo) keepIds.add(a.cover_photo.id); });
+    const recent = await api('/' + page.id + '/posts', 'GET', { fields: 'id,attachments{type}', limit: 25, access_token: page.access_token });
+    (recent.data || []).forEach(po => ((po.attachments && po.attachments.data) || []).forEach(a => { if (a.type === 'profile_media' || a.type === 'cover_photo') keepIds.add(po.id); }));
+  } catch (e) { log("Couldn't check the profile and cover photos, so nothing was deleted: " + e.message, 'err'); $('stepRun').classList.remove('hidden'); updateDeleteBtn(); return; }
+  const keepSince = $('keepSince').value ? new Date($('keepSince').value + 'T00:00:00') : null;   // midnight, your time
+  let kept = 0;
   const chosen = [...document.querySelectorAll('.typeBox')].filter(b => b.checked).map(b => b.value);
   const seen = new Set();
   queue = [];
   for (const t of TYPES) {
     if (!chosen.includes(t.key)) continue;
-    for (const id of found[t.key]) if (!seen.has(id)) { seen.add(id); queue.push({ id, label: t.label }); }
+    for (const it of found[t.key]) {
+      if (seen.has(it.id) || keepIds.has(it.id)) continue;
+      if (keepSince && it.t && new Date(it.t) >= keepSince) { kept++; continue; }
+      seen.add(it.id); queue.push({ id: it.id, label: t.label });
+    }
   }
   Object.assign(stats, { done: 0, deleted: 0, gone: 0, failed: 0, total: queue.length });
   $('stepRun').classList.remove('hidden');
@@ -292,7 +313,7 @@ $('deleteBtn').onclick = () => {
   $('pauseBtn').classList.remove('hidden');
   $('deleteBtn').disabled = true;
   $('stepRun').scrollIntoView({ behavior: 'smooth' });
-  log('Starting. ' + queue.length + ' items to remove from "' + page.name + '".');
+  log('Starting. ' + queue.length + ' items to remove from "' + page.name + '". Keeping your profile picture, cover photo and the posts that put them up' + (kept ? ', plus ' + kept + ' items from on or after the date you picked' : '') + '.');
   run();
 };
 
