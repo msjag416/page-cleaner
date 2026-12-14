@@ -176,6 +176,21 @@ async function afterLogin(userToken) {
   try {
     pages = await getAll('/me/accounts', { fields: 'id,name,access_token', limit: 100, access_token: userToken }, null);
   } catch (e) { $('loginMsg').textContent = 'Couldn\'t load your Pages: ' + e.message; return; }
+  // Business sign-in can return an empty list here. If so, ask Facebook which
+  // Pages were approved during sign-in and look each one up directly.
+  if (!pages.length) {
+    try {
+      const dbg = await api('/debug_token', 'GET', { input_token: userToken, access_token: userToken });
+      const ids = new Set();
+      ((dbg.data && dbg.data.granular_scopes) || []).forEach(g => (g.target_ids || []).forEach(id => ids.add(id)));
+      for (const id of ids) {
+        try {
+          const p = await api('/' + id, 'GET', { fields: 'id,name,access_token', access_token: userToken });
+          if (p.access_token) pages.push(p);
+        } catch (e) { /* not a Page we can manage, skip it */ }
+      }
+    } catch (e) { log('Page lookup: ' + e.message, 'err'); }
+  }
   if (!pages.length) {
     $('loginMsg').textContent = 'No Pages found. When Facebook asks, make sure you tick your Page and allow all the permissions.';
     return;
