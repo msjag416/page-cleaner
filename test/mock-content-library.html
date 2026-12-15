@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Mock Content Library</title>
+<style>body{font:14px sans-serif;margin:20px}[role=row]{border:1px solid #ccc;padding:30px 10px;margin:6px 0;display:flex;gap:10px;align-items:center}
+[role=menu]{position:fixed;top:40%;left:40%;background:#fff;border:1px solid #888;padding:6px}[role=menuitem]{padding:4px 10px;cursor:pointer}
+[role=dialog]{position:fixed;top:30%;left:30%;background:#fff;border:2px solid #333;padding:20px}#toast{position:fixed;bottom:10px;left:10px}</style></head>
+<body><h1>Content</h1><div id="list"></div><div id="toast"></div>
+<script>
+// A stand-in for Facebook's Content Library, for testing the extension.
+// 1000005 looks deleted but comes back after a reload. 1000007 has no Delete choice.
+const ALL = [];
+for (let i = 1; i <= 25; i++) ALL.push({ id: String(1000000 + i), date: i <= 2 ? 'Dec 13 at 2:0' + i + ' PM' : 'Mar ' + i + ', 2019' });
+const gone = new Set(JSON.parse(localStorage.getItem('mockDeleted') || '[]'));
+const archived = new Set(JSON.parse(localStorage.getItem('mockArchived') || '[]'));
+let shown = 0;
+const live = () => ALL.filter(p => !gone.has(p.id) && !archived.has(p.id));
+function addMore() {
+  const l = live().slice(shown, shown + 10);
+  l.forEach(p => {
+    const r = document.createElement('div'); r.setAttribute('role', 'row'); r.dataset.id = p.id;
+    r.innerHTML = '<a href="https://business.facebook.com/latest/content?content_id=' + p.id + '">Post ' + p.id + '</a><span>' + p.date + '</span><div role="button" aria-label="Actions for this post">...</div>';
+    r.querySelector('[aria-label]').onclick = () => openMenu(p.id, r);
+    document.getElementById('list').appendChild(r);
+  });
+  shown += l.length;
+}
+function closeAll() { document.querySelectorAll('[role=menu],[role=dialog]').forEach(e => e.remove()); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAll(); });
+function openMenu(id, row) {
+  closeAll();
+  const m = document.createElement('div'); m.setAttribute('role', 'menu');
+  const items = ['Edit post'].concat(id === '1000007' ? [] : ['Delete post', 'Archive post']);
+  items.forEach(t => { const it = document.createElement('div'); it.setAttribute('role', 'menuitem'); it.textContent = t; it.onclick = () => { m.remove(); if (t !== 'Edit post') confirmBox(id, row, t.split(' ')[0]); }; m.appendChild(it); });
+  document.body.appendChild(m);
+}
+function confirmBox(id, row, verb) {
+  const d = document.createElement('div'); d.setAttribute('role', 'dialog');
+  d.innerHTML = '<p>' + verb + ' post?</p><div role="button">Cancel</div> <div role="button">' + verb + '</div>';
+  const [cancel, ok] = d.querySelectorAll('[role=button]');
+  cancel.onclick = () => d.remove();
+  ok.onclick = () => setTimeout(() => {
+    d.remove(); row.remove(); shown--;
+    if (id !== '1000005') {
+      const set = verb === 'Delete' ? gone : archived;
+      set.add(id); localStorage.setItem(verb === 'Delete' ? 'mockDeleted' : 'mockArchived', JSON.stringify([...set]));
+    }
+    const t = document.getElementById('toast'); t.textContent = 'Your post has been ' + (verb === 'Delete' ? 'deleted' : 'archived');
+    setTimeout(() => t.textContent = '', 1500);
+  }, 300);
+  document.body.appendChild(d);
+}
+window.addEventListener('scroll', () => { if (innerHeight + scrollY >= document.body.scrollHeight - 50) addMore(); });
+setTimeout(addMore, 800);   // the list loads a moment after the page
+</script></body></html>

@@ -31,6 +31,10 @@
   #log { font:13px/1.45 ui-monospace,Menlo,Consolas,monospace; background:#11161f; color:#cfd6e2; border-radius:8px; padding:12px; height:220px; overflow:auto; white-space:pre-wrap; margin-top:12px; }
   .warn { background:#fff5e5; border:1px solid #f0d199; border-radius:8px; padding:12px; font-size:14px; margin:12px 0; }
   .err { color:var(--red); }
+  .tag { font-size:12px; font-weight:600; border-radius:10px; padding:2px 8px; margin-left:8px; }
+  .tag.allowed { background:#e3f4ea; color:var(--green); }
+  .tag.refused { background:#fbe5e5; color:var(--red); }
+  .sub { display:block; font-size:13px; color:var(--muted); font-weight:400; }
   .ok { color:var(--green); }
   footer { text-align:center; color:var(--muted); font-size:13px; margin-top:30px; }
 </style>
@@ -63,6 +67,8 @@
     <h2>3. Choose what to remove</h2>
     <p id="scanStatus"></p>
     <div class="types" id="typeList"></div>
+    <div class="row"><button class="secondary" id="downloadBtn" disabled>Download list (backup)</button></div>
+    <p class="sub">Saves a spreadsheet file of everything the scan found: the date, the text, the link, and which app posted it. Do this before you delete anything.</p>
     <div class="warn">Deleting can't be undone. Facebook doesn't keep a copy you can get back. If you want your photos and posts saved, download your Page information from Facebook first.</div>
     <label for="keepSince">Keep anything posted on or after this date (leave empty to remove everything you ticked). Your current profile picture and cover photo are always kept.</label>
     <input type="date" id="keepSince">
@@ -70,7 +76,12 @@
     <label for="confirmName">Type the Page name exactly as shown to confirm: <b id="confirmTarget"></b></label>
     <input type="text" id="confirmName" autocomplete="off">
     <p></p>
-    <button class="danger" id="deleteBtn" disabled>Delete selected items</button>
+    <div class="row">
+      <button class="secondary" id="testBtn" disabled>Test a few first</button>
+      <button class="danger" id="deleteBtn" disabled>Delete selected items</button>
+    </div>
+    <p class="sub">"Test a few first" deletes up to 3 items from each group you ticked, so you can see which groups Facebook lets this tool delete before the long run. Those test deletes are permanent too.</p>
+    <p id="testMsg"></p>
   </section>
 
   <!-- Step 4: progress -->
@@ -107,17 +118,19 @@ const RATE_LIMIT_WAIT_MS = 15 * 60 * 1000; // wait if Facebook says slow down
 
 // What we scan. Order here is also the delete order.
 const TYPES = [
-  { key: 'scheduled', label: 'Scheduled posts', edge: 'scheduled_posts' },
-  { key: 'reels',     label: 'Reels',           edge: 'video_reels' },
-  { key: 'videos',    label: 'Videos',          edge: 'videos' },
-  { key: 'photos',    label: 'Photos',          edge: 'photos', extra: { type: 'uploaded' } },
-  { key: 'posts',     label: 'Posts',           edge: 'posts' },
+  { key: 'scheduled', label: 'Scheduled posts', edge: 'scheduled_posts', fields: 'id,created_time,message' },
+  { key: 'reels',     label: 'Reels',           edge: 'video_reels', fields: 'id,created_time,description,permalink_url' },
+  { key: 'videos',    label: 'Videos',          edge: 'videos', fields: 'id,created_time,description,permalink_url' },
+  { key: 'photos',    label: 'Photos',          edge: 'photos', extra: { type: 'uploaded' }, fields: 'id,created_time,name,link' },
+  { key: 'posts',     label: 'Posts',           edge: 'posts', fields: 'id,created_time,message,permalink_url,application{id,name}' },
 ];
+const REFUSALS_TO_SKIP = 10;            // skip the rest of a group after this many refusals in a row
+const TEST_PER_GROUP = 3;               // "Test a few first" tries this many items per group
 
 // ===== State =====
 let pages = [];        // [{id, name, access_token}]
 let page = null;       // the chosen Page
-let found = {};        // key -> array of ids
+let groups = [];       // [{key, label, type, items:[{id,t,text,link,app}], status}] (posts are split by the app that made them)
 let queue = [];        // ids waiting to be deleted
 let paused = false;
 let running = false;
@@ -228,12 +241,14 @@ async function getAll(path, params, onProgress) {
 async function scan() {
   page = pages[$('pageSelect').value];
   $('pageMsg').textContent = '';
+  $('testMsg').textContent = '';
   $('scanBtn').disabled = true;
+  $('downloadBtn').disabled = true;
   $('stepChoose').classList.remove('hidden');
   $('typeList').innerHTML = '';
   $('confirmTarget').textContent = page.name;
   $('confirmName').value = '';
-  found = {};
+  groups = [];
   for (const t of TYPES) {
     const lab = document.createElement('label');
     lab.innerHTML = '<span></span><span class="count">scanning…</span>';
@@ -241,36 +256,74 @@ async function scan() {
     $('typeList').appendChild(lab);
     const countEl = lab.lastChild;
     $('scanStatus').textContent = 'Scanning ' + t.label.toLowerCase() + '…';
+    let items;
     try {
-      const params = Object.assign({ fields: 'id,created_time', limit: 100, access_token: page.access_token }, t.extra || {});
-      const items = await getAll('/' + page.id + '/' + t.edge, params, n => { countEl.textContent = n + ' so far'; });
-      found[t.key] = items.map(x => ({ id: x.id, t: x.created_time || '' }));
+      const params = Object.assign({ fields: t.fields, limit: 100, access_token: page.access_token }, t.extra || {});
+      items = await getAll('/' + page.id + '/' + t.edge, params, n => { countEl.textContent = n + ' so far'; });
     } catch (e) {
-      found[t.key] = [];
       countEl.textContent = "couldn't check";
       countEl.title = e.message;
       log(t.label + ': ' + e.message, 'err');
       continue;
     }
-    const n = found[t.key].length;
-    if (n) {
-      lab.innerHTML = '';
-      const left = document.createElement('span');
-      const cb = document.createElement('input');
-      cb.type = 'checkbox'; cb.value = t.key; cb.className = 'typeBox';
-      cb.onchange = updateDeleteBtn;
-      left.appendChild(cb);
-      left.appendChild(document.createTextNode(' ' + t.label));
-      const c = document.createElement('span'); c.className = 'count'; c.textContent = n;
-      lab.appendChild(left); lab.appendChild(c);
+    lab.remove();
+    const mapped = items.map(x => ({
+      id: x.id, t: x.created_time || '',
+      text: x.message || x.description || x.name || '',
+      link: x.permalink_url || x.link || '',
+      app: (x.application && x.application.name) || 'Facebook',
+    }));
+    if (t.key === 'posts') {
+      // Facebook treats posts made by other apps differently, so each app gets its own group
+      const byApp = {};
+      mapped.forEach(it => { (byApp[it.app] = byApp[it.app] || []).push(it); });
+      Object.keys(byApp).sort((a, b) => byApp[b].length - byApp[a].length).forEach(app => {
+        groups.push({ key: 'posts:' + app, type: t, label: app === 'Facebook' ? 'Posts made in Facebook' : 'Posts made by ' + app, items: byApp[app], status: '' });
+      });
+      if (!mapped.length) groups.push({ key: 'posts', type: t, label: 'Posts', items: [], status: '' });
     } else {
-      lab.classList.add('none');
-      countEl.textContent = '0';
+      groups.push({ key: t.key, type: t, label: t.label, items: mapped, status: '' });
     }
+    renderGroups();
   }
   $('scanStatus').textContent = "Scan finished. Some items are counted in more than one group (a photo is also a post). The tool skips anything that's already been removed.";
   $('scanBtn').disabled = false;
+  $('downloadBtn').disabled = !groups.some(g => g.items.length);
   updateDeleteBtn();
+}
+
+// Show one line per group, with a tick box and a status tag after a test
+function renderGroups() {
+  const ticked = new Set([...document.querySelectorAll('.typeBox')].filter(b => b.checked).map(b => b.value));
+  $('typeList').innerHTML = '';
+  for (const g of groups) {
+    const lab = document.createElement('label');
+    const left = document.createElement('span');
+    const n = g.items.length;
+    if (n) {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.value = g.key; cb.className = 'typeBox';
+      cb.checked = ticked.has(g.key) && g.status !== 'refused';
+      cb.onchange = updateDeleteBtn;
+      left.appendChild(cb);
+      left.appendChild(document.createTextNode(' '));
+    } else lab.classList.add('none');
+    left.appendChild(document.createTextNode(g.label));
+    if (g.status) {
+      const tag = document.createElement('span');
+      tag.className = 'tag ' + g.status;
+      tag.textContent = g.status === 'allowed' ? 'Facebook allows' : 'Facebook refuses';
+      left.appendChild(tag);
+      if (g.status === 'refused') {
+        const sub = document.createElement('span'); sub.className = 'sub';
+        sub.textContent = "This tool can't delete these. Use the Page Cleaner Clicker extension on Facebook's own screen.";
+        left.appendChild(sub);
+      }
+    }
+    const c = document.createElement('span'); c.className = 'count'; c.textContent = n;
+    lab.appendChild(left); lab.appendChild(c);
+    $('typeList').appendChild(lab);
+  }
 }
 $('scanBtn').onclick = scan;
 
@@ -278,43 +331,102 @@ function updateDeleteBtn() {
   const any = [...document.querySelectorAll('.typeBox')].some(b => b.checked);
   const nameOk = page && $('confirmName').value.trim() === page.name.trim();
   $('deleteBtn').disabled = !(any && nameOk) || running;
+  $('testBtn').disabled = !(any && nameOk) || running;
 }
 $('confirmName').oninput = updateDeleteBtn;
 
-// Step 3: delete
-$('deleteBtn').onclick = async () => {
-  $('deleteBtn').disabled = true;
-  // Always keep the current profile picture and cover photo, and the posts that put them up
+// The current profile picture and cover photo, and the posts that put them up, are always kept
+async function getKeepIds() {
   const keepIds = new Set();
-  try {
-    const info = await api('/' + page.id, 'GET', { fields: 'cover', access_token: page.access_token });
-    if (info.cover) { keepIds.add(info.cover.id); if (info.cover.cover_id) keepIds.add(info.cover.cover_id); }
-    const albums = await api('/' + page.id + '/albums', 'GET', { fields: 'type,cover_photo', limit: 100, access_token: page.access_token });
-    (albums.data || []).forEach(a => { if ((a.type === 'profile' || a.type === 'cover') && a.cover_photo) keepIds.add(a.cover_photo.id); });
-    const recent = await api('/' + page.id + '/posts', 'GET', { fields: 'id,attachments{type}', limit: 25, access_token: page.access_token });
-    (recent.data || []).forEach(po => ((po.attachments && po.attachments.data) || []).forEach(a => { if (a.type === 'profile_media' || a.type === 'cover_photo') keepIds.add(po.id); }));
-  } catch (e) { log("Couldn't check the profile and cover photos, so nothing was deleted: " + e.message, 'err'); $('stepRun').classList.remove('hidden'); updateDeleteBtn(); return; }
+  const info = await api('/' + page.id, 'GET', { fields: 'cover', access_token: page.access_token });
+  if (info.cover) { keepIds.add(info.cover.id); if (info.cover.cover_id) keepIds.add(info.cover.cover_id); }
+  const albums = await api('/' + page.id + '/albums', 'GET', { fields: 'type,cover_photo', limit: 100, access_token: page.access_token });
+  (albums.data || []).forEach(a => { if ((a.type === 'profile' || a.type === 'cover') && a.cover_photo) keepIds.add(a.cover_photo.id); });
+  const recent = await api('/' + page.id + '/posts', 'GET', { fields: 'id,attachments{type}', limit: 25, access_token: page.access_token });
+  (recent.data || []).forEach(po => ((po.attachments && po.attachments.data) || []).forEach(a => { if (a.type === 'profile_media' || a.type === 'cover_photo') keepIds.add(po.id); }));
+  return keepIds;
+}
+
+// Make the list of items to delete from the ticked groups, leaving out kept items and duplicates
+function buildQueue(keepIds, perGroup) {
   const keepSince = $('keepSince').value ? new Date($('keepSince').value + 'T00:00:00') : null;   // midnight, your time
-  let kept = 0;
   const chosen = [...document.querySelectorAll('.typeBox')].filter(b => b.checked).map(b => b.value);
-  const seen = new Set();
-  queue = [];
-  for (const t of TYPES) {
-    if (!chosen.includes(t.key)) continue;
-    for (const it of found[t.key]) {
+  const seen = new Set(); const out = []; let kept = 0;
+  for (const g of groups) {
+    if (!chosen.includes(g.key)) continue;
+    let taken = 0;
+    for (const it of g.items) {
+      if (perGroup && taken >= perGroup) break;
       if (seen.has(it.id) || keepIds.has(it.id)) continue;
       if (keepSince && it.t && new Date(it.t) >= keepSince) { kept++; continue; }
-      seen.add(it.id); queue.push({ id: it.id, label: t.label });
+      seen.add(it.id); out.push({ id: it.id, label: g.type.label, group: g.key }); taken++;
     }
   }
+  return { list: out, kept };
+}
+
+// Step 3a: try a few from each ticked group, then mark each group allowed or refused
+$('testBtn').onclick = async () => {
+  $('testBtn').disabled = true; $('deleteBtn').disabled = true; running = true;
+  $('stepRun').classList.remove('hidden');
+  let keepIds;
+  try { keepIds = await getKeepIds(); }
+  catch (e) { log("Couldn't check the profile and cover photos, so no items were deleted: " + e.message, 'err'); running = false; updateDeleteBtn(); return; }
+  const { list } = buildQueue(keepIds, TEST_PER_GROUP);
+  log('Testing ' + list.length + ' items, up to ' + TEST_PER_GROUP + ' from each group you ticked.');
+  const result = {};
+  for (const item of list) {
+    $('testMsg').textContent = 'Testing ' + item.group.replace('posts:', 'posts made by ') + '…';
+    const r = await deleteOne(item);
+    if (r === 'stop') { running = false; return; }
+    const g = (result[item.group] = result[item.group] || { ok: 0, refused: 0 });
+    if (r === 'deleted' || r === 'gone') g.ok++; else g.refused++;
+    // take the item out of its group so the main run doesn't try it again
+    const grp = groups.find(x => x.key === item.group);
+    if (r === 'deleted' || r === 'gone') grp.items = grp.items.filter(x => x.id !== item.id);
+    await sleep(DELAY_MS);
+  }
+  const lines = [];
+  for (const g of groups) {
+    const r = result[g.key]; if (!r) continue;
+    g.status = r.ok ? 'allowed' : 'refused';
+    lines.push(g.label + ': ' + (r.ok ? r.ok + ' deleted' : 'all ' + r.refused + ' refused'));
+  }
+  renderGroups();
+  running = false; updateDeleteBtn();
+  const refused = groups.filter(g => g.status === 'refused');
+  $('testMsg').textContent = 'Test done. ' + lines.join('. ') + '.' + (refused.length ? ' Refused groups are unticked. Delete those with the Page Cleaner Clicker extension.' : ' Facebook allowed every group you tested.');
+  log('Test done. ' + lines.join('. '), refused.length ? 'err' : 'ok');
+};
+
+// Step 3b: delete
+$('deleteBtn').onclick = async () => {
+  $('deleteBtn').disabled = true; $('testBtn').disabled = true;
+  let keepIds;
+  try { keepIds = await getKeepIds(); }
+  catch (e) { log("Couldn't check the profile and cover photos, so no items were deleted: " + e.message, 'err'); $('stepRun').classList.remove('hidden'); updateDeleteBtn(); return; }
+  const built = buildQueue(keepIds, 0);
+  queue = built.list;
   Object.assign(stats, { done: 0, deleted: 0, gone: 0, failed: 0, total: queue.length });
   $('stepRun').classList.remove('hidden');
   $('rescanBtn').classList.add('hidden');
   $('pauseBtn').classList.remove('hidden');
-  $('deleteBtn').disabled = true;
   $('stepRun').scrollIntoView({ behavior: 'smooth' });
-  log('Starting. ' + queue.length + ' items to remove from "' + page.name + '". Keeping your profile picture, cover photo and the posts that put them up' + (kept ? ', plus ' + kept + ' items from on or after the date you picked' : '') + '.');
+  log('Starting. ' + queue.length + ' items to remove from "' + page.name + '". Keeping your profile picture, cover photo and the posts that put them up' + (built.kept ? ', plus ' + built.kept + ' items from on or after the date you picked' : '') + '.');
   run();
+};
+
+// Backup: save everything the scan found as a CSV file (opens in Excel or Google Sheets)
+$('downloadBtn').onclick = () => {
+  const esc = v => '"' + String(v == null ? '' : v).replace(/"/g, '""').replace(/\r?\n/g, ' ') + '"';
+  const rows = [['Group', 'Date', 'App', 'Text', 'Link', 'ID'].map(esc).join(',')];
+  groups.forEach(g => g.items.forEach(it => rows.push([g.label, it.t, it.app, it.text, it.link, it.id].map(esc).join(','))));
+  const blob = new Blob(['\ufeff' + rows.join('\r\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (page.name || 'page').replace(/[^\w\- ]+/g, '').trim().replace(/ +/g, '-') + '-backup-' + new Date().toISOString().slice(0, 10) + '.csv';
+  a.click();
+  log('Saved a backup list of ' + (rows.length - 1) + ' items.', 'ok');
 };
 
 function showStats() {
@@ -330,44 +442,59 @@ document.addEventListener('visibilitychange', () => { if (running && document.vi
 
 window.addEventListener('beforeunload', e => { if (running) { e.preventDefault(); e.returnValue = ''; } });
 
-async function run() {
-  running = true; paused = false;
-  $('pauseBtn').textContent = 'Pause';
-  keepAwake();
-  while (queue.length) {
-    if (paused) { $('runStatus').textContent = 'Paused.'; running = false; updateDeleteBtn(); return; }
-    const item = queue[0];
-    $('runStatus').textContent = 'Removing ' + item.label.toLowerCase() + ' ' + item.id + '…';
+// Delete one item. Returns 'deleted', 'gone', 'refused', 'failed' or 'stop' (sign-in ran out).
+async function deleteOne(item) {
+  while (true) {
     try {
       await api('/' + item.id, 'DELETE', { access_token: page.access_token });
       stats.deleted++; log('Deleted ' + item.label.toLowerCase() + ' ' + item.id, 'ok');
+      return 'deleted';
     } catch (e) {
       const code = e.code, sub = e.error_subcode;
       if (code === 190) {                       // sign-in ran out
         log('Facebook sign-in ran out. Click "Sign in again", then pick your Page and scan again to finish.', 'err');
         $('runStatus').textContent = "Stopped: sign in again, then scan again to finish what's left.";
         $('reloginBtn').classList.remove('hidden');
-        running = false; return;
+        return 'stop';
       }
       if ([4, 17, 32, 613, 80001].includes(code)) { // Facebook says slow down
         log('Facebook asked us to slow down. Waiting 15 minutes, then continuing.', 'err');
         $('runStatus').textContent = 'Waiting 15 minutes because Facebook asked us to slow down…';
         await sleep(RATE_LIMIT_WAIT_MS);
-        continue;                               // retry the same item
+        continue;                               // try the same item again
       }
-      if (code === 200 && /photos created by the same app/i.test(e.message || '')) {
-        // Facebook only lets an app delete photos it uploaded itself. Drop the rest of the photos from this run.
-        const before = queue.length;
-        queue = queue.filter((q, i) => i === 0 || q.label !== 'Photos');
-        stats.total -= before - queue.length;
-        log("Facebook won't let this tool delete photos it didn't upload, so photos are skipped. Delete those in Facebook itself. Removing a photo's post can remove the photo too.", 'err');
-        stats.failed++;
-      } else if (code === 100 && (sub === 33 || /does not exist|Unsupported delete/i.test(e.message || ''))) {
+      if (code === 100 && (sub === 33 || /does not exist|Unsupported delete/i.test(e.message || ''))) {
         stats.gone++; log('Already gone: ' + item.id);
-      } else {
-        stats.failed++; log('Failed ' + item.id + ': ' + (e.message || 'unknown error'), 'err');
+        return 'gone';
       }
+      stats.failed++; log('Refused ' + item.id + ': ' + (e.message || 'unknown error'), 'err');
+      return 'refused';
     }
+  }
+}
+
+async function run() {
+  running = true; paused = false;
+  $('pauseBtn').textContent = 'Pause';
+  keepAwake();
+  const streak = {};                            // refusals in a row, per group
+  while (queue.length) {
+    if (paused) { $('runStatus').textContent = 'Paused.'; running = false; updateDeleteBtn(); return; }
+    const item = queue[0];
+    $('runStatus').textContent = 'Removing ' + item.label.toLowerCase() + ' ' + item.id + '…';
+    const r = await deleteOne(item);
+    if (r === 'stop') { running = false; return; }
+    if (r === 'refused') {
+      streak[item.group] = (streak[item.group] || 0) + 1;
+      if (streak[item.group] >= REFUSALS_TO_SKIP) {
+        // Facebook keeps refusing this group, so don't spend hours on it
+        const before = queue.length;
+        queue = queue.filter((q, i) => i === 0 || q.group !== item.group);
+        stats.total -= before - queue.length;
+        const g = groups.find(x => x.key === item.group); if (g) g.status = 'refused';
+        log('Facebook refused ' + REFUSALS_TO_SKIP + ' in a row from "' + (g ? g.label : item.group) + '", so the other items in that group are skipped (' + (before - queue.length) + ' items). Delete those with the Page Cleaner Clicker extension.', 'err');
+      }
+    } else streak[item.group] = 0;
     queue.shift(); stats.done++; showStats();
     await sleep(DELAY_MS);
   }
@@ -377,6 +504,7 @@ async function run() {
   $('runStatus').textContent = 'Finished. Click "Scan again" to check for anything left over.';
   $('rescanBtn').classList.remove('hidden');
   log('Finished.', 'ok');
+  renderGroups();
   updateDeleteBtn();
 }
 

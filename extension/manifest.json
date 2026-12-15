@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Page Cleaner Clicker",
+  "version": "1.0.0",
+  "description": "Deletes or archives posts on a Facebook Page by clicking through Facebook's own Content Library screen. For JoAnne's own use.",
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["https://business.facebook.com/*", "https://www.facebook.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
